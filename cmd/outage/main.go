@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -87,6 +88,8 @@ Help options take priority over every other argument.
 var version = "dev"
 
 func main() {
+	// G3: before anything can be written to stdout or stderr.
+	subscribeSIGPIPE()
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -96,10 +99,8 @@ func run(args []string, in io.Reader, out io.Writer, errOut io.Writer) int {
 
 func runWithClock(args []string, in io.Reader, out io.Writer, errOut io.Writer, clock runtimeClock) int {
 	if cli.HelpRequested(args) {
-		ignoreSIGPIPE()
 		if _, err := fmt.Fprint(out, helpText); err != nil {
-			writeDiagnostic(errOut, err)
-			return exitCopyError
+			return reportFailure(errOut, err)
 		}
 		return exitOK
 	}
@@ -109,19 +110,15 @@ func runWithClock(args []string, in io.Reader, out io.Writer, errOut io.Writer, 
 			writeDiagnostic(errOut, fmt.Errorf("--describe cannot be combined with other arguments"))
 			return exitArgError
 		}
-		ignoreSIGPIPE()
 		if err := printDescription(out); err != nil {
-			writeDiagnostic(errOut, err)
-			return exitCopyError
+			return reportFailure(errOut, err)
 		}
 		return exitOK
 	}
 
 	if cli.VersionRequested(args) {
-		ignoreSIGPIPE()
 		if _, err := fmt.Fprintf(out, "outage %s\n", version); err != nil {
-			writeDiagnostic(errOut, err)
-			return exitCopyError
+			return reportFailure(errOut, err)
 		}
 		return exitOK
 	}
@@ -153,7 +150,6 @@ func runWithClock(args []string, in io.Reader, out io.Writer, errOut io.Writer, 
 		writeDiagnostic(errOut, err)
 		return exitArgError
 	}
-	ignoreSIGPIPE()
 	monitorContext, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	events := root.Run(monitorContext, condition.Once)
@@ -184,7 +180,7 @@ func runWithClock(args []string, in io.Reader, out io.Writer, errOut io.Writer, 
 
 	copyDone := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(out, in)
+		_, err := io.Copy(out, inputErrorTagger{r: in})
 		copyDone <- err
 	}()
 
@@ -205,22 +201,14 @@ func waitForCopyOrCondition(events <-chan condition.Event, copyDone <-chan error
 				}
 				return exitOK
 			case err := <-copyDone:
-				if err != nil {
-					writeDiagnostic(errOut, err)
-					return exitCopyError
-				}
-				return exitOK
+				return copyResult(err, errOut)
 			}
 		}
 	}
 
 	select {
 	case err := <-copyDone:
-		if err != nil {
-			writeDiagnostic(errOut, err)
-			return exitCopyError
-		}
-		return exitOK
+		return copyResult(err, errOut)
 	default:
 	}
 
@@ -228,11 +216,7 @@ func waitForCopyOrCondition(events <-chan condition.Event, copyDone <-chan error
 	case _, ok := <-events:
 		return handleConditionEvent(ok, copyDone, emitter, errOut)
 	case err := <-copyDone:
-		if err != nil {
-			writeDiagnostic(errOut, err)
-			return exitCopyError
-		}
-		return exitOK
+		return copyResult(err, errOut)
 	}
 }
 
@@ -242,11 +226,7 @@ func handleConditionEvent(open bool, copyDone <-chan error, emitter *eventEmitte
 	// the condition stream has closed without an event.
 	select {
 	case err := <-copyDone:
-		if err != nil {
-			writeDiagnostic(errOut, err)
-			return exitCopyError
-		}
-		return exitOK
+		return copyResult(err, errOut)
 	default:
 	}
 	if !open {
@@ -357,6 +337,50 @@ func buildConditionTree(plan cli.Plan, startedAt time.Time, clock runtimeClock, 
 		return groups[0], nil
 	}
 	return condition.Or("or:root", groups...), nil
+}
+
+// copyResult maps the result of the stream copy to an exit status. A nil error
+// is EOF; a downstream disconnect exits 0 without a diagnostic (SPEC §4, §10.2).
+func copyResult(err error, errOut io.Writer) int {
+	if err == nil {
+		return exitOK
+	}
+	return reportFailure(errOut, err)
+}
+
+// reportFailure maps a write or read failure to its exit status and writes
+// the diagnostic. A write failing with EPIPE (where recognized, see
+// isDownstreamDisconnect) means the reader of stdout went away, a normal way
+// for a filter to end (interface spec C5, SPEC D-3): it exits 0 silently.
+// An EPIPE from reading stdin is not that, so read errors are excluded.
+func reportFailure(errOut io.Writer, err error) int {
+	var inputErr *inputError
+	if isDownstreamDisconnect(err) && !errors.As(err, &inputErr) {
+		return exitOK
+	}
+	writeDiagnostic(errOut, err)
+	return exitCopyError
+}
+
+// inputError marks a failure that came from reading stdin, so that io.Copy's
+// single error return can be told apart from an output write failure.
+type inputError struct{ err error }
+
+func (e *inputError) Error() string { return e.err.Error() }
+func (e *inputError) Unwrap() error { return e.err }
+
+// inputErrorTagger wraps non-EOF read errors in *inputError. It forwards only
+// Read, so io.Copy never sees the input as an *os.File and uses a plain
+// read/write loop (no copy_file_range or splice); this keeps read errors
+// distinguishable from write errors. io.EOF is passed through unwrapped.
+type inputErrorTagger struct{ r io.Reader }
+
+func (t inputErrorTagger) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = &inputError{err: err}
+	}
+	return n, err
 }
 
 func writeDiagnostic(errOut io.Writer, err error) {

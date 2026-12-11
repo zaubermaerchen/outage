@@ -121,15 +121,15 @@ func TestProcessPrintsVersion(t *testing.T) {
 	}
 }
 
-func TestProcessReportsVersionOutputClosure(t *testing.T) {
-	testProcessReportsOutputClosure(t, []string{"--version"})
+func TestProcessHandlesVersionOutputClosure(t *testing.T) {
+	testProcessHandlesOutputClosure(t, []string{"--version"})
 }
 
-func TestProcessReportsHelpOutputClosure(t *testing.T) {
-	testProcessReportsOutputClosure(t, []string{"--help"})
+func TestProcessHandlesHelpOutputClosure(t *testing.T) {
+	testProcessHandlesOutputClosure(t, []string{"--help"})
 }
 
-func testProcessReportsOutputClosure(t *testing.T, args []string) {
+func testProcessHandlesOutputClosure(t *testing.T, args []string) {
 	t.Helper()
 
 	binary := buildOutage(t)
@@ -159,19 +159,29 @@ func testProcessReportsOutputClosure(t *testing.T, args []string) {
 	}()
 	select {
 	case waitErr := <-waitDone:
-		var exitErr *exec.ExitError
-		if !errors.As(waitErr, &exitErr) {
-			t.Fatalf("args %v: wait error = %v, want exit status 1; stderr = %q", args, waitErr, stderr.Bytes())
+		code := 0
+		if waitErr != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(waitErr, &exitErr) {
+				t.Fatalf("args %v: wait error = %v, want an exit status; stderr = %q", args, waitErr, stderr.Bytes())
+			}
+			code = exitErr.ExitCode()
 		}
-		if exitErr.ExitCode() != 1 {
-			t.Fatalf("args %v: exit code = %d, want 1; stderr = %q", args, exitErr.ExitCode(), stderr.Bytes())
+		if code != closedStdoutExitCode {
+			t.Fatalf("args %v: exit code = %d, want %d; stderr = %q", args, code, closedStdoutExitCode, stderr.Bytes())
 		}
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
 		<-waitDone
 		t.Fatal("timed out waiting for version command after stdout closure")
 	}
-	if stderr.Len() == 0 {
+	// A closed stdout is a downstream disconnect only where it is recognized
+	// (Unix); elsewhere it is a write error that gets a diagnostic.
+	if closedStdoutExitCode == 0 {
+		if stderr.Len() != 0 {
+			t.Fatalf("args %v: stderr = %q, want empty", args, stderr.Bytes())
+		}
+	} else if stderr.Len() == 0 {
 		t.Fatalf("args %v: stderr is empty, want output-write diagnostic", args)
 	}
 }

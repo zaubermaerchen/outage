@@ -143,6 +143,13 @@ USR2 has the same termination semantics.
 Diagnostics are written to stderr. Stdin or stdout I/O errors exit with status
 1; invalid normal-operation arguments exit with status 2.
 
+On Unix-like systems, a downstream disconnect (a stdout write failing with
+`EPIPE`) is a normal way to end: `outage` exits with status 0 without a
+diagnostic and writes no events, and it is never killed by SIGPIPE. This also
+applies to the output of `--help`, `--version`, and `--describe`. An `EPIPE`
+while reading stdin is still an input error (status 1). On Windows and other
+platforms, a stdout write failure keeps exiting with status 1 and a diagnostic.
+
 For machine-readable lifecycle observations, pass an inherited observation
 descriptor with `--events-fd N` (or `--events-fd=N`), where `N` is at least 3.
 On Unix, `N` must be a writable pipe, FIFO, or socket that already has
@@ -230,6 +237,20 @@ and the producer. Stopping the producer itself is not guaranteed.
   still takes priority when both tokens appear.
 - Standalone `--version` prints the version.
 - `--events-fd N` (or `--events-fd=N`) enables JSONL condition lifecycle events on inherited descriptor `N`; `N` must be at least 3 and the option may be specified only once. Unix requires a writable nonblocking pipe, FIFO, or socket; Windows requires a writable, verifiable `PIPE_NOWAIT` pipe handle. The descriptor is checked before stdin processing, remains owned by the caller, and runtime delivery failures disable further records while attempting one warning.
+
+## Migrating to v0.6.0
+
+- A downstream disconnect on Unix-like systems now exits with status 0 instead
+  of 1, and no diagnostic is written. Scripts that treated status 1 as "the
+  reader of stdout went away" should treat 0 as normal and rely on the
+  upstream and downstream tools' own statuses (for example `pipefail`).
+- The same applies to `--help`, `--version`, and `--describe` when their output
+  hits a closed pipe: status 0 instead of 1. Other write errors still exit 1.
+- Windows and other non-Unix platforms are unchanged: such write failures exit
+  with status 1 and a diagnostic.
+- SIGPIPE is now subscribed at the start of the process instead of being
+  ignored after argument parsing, so a closed stderr cannot terminate `outage`
+  during startup either.
 
 ## Platform support
 
