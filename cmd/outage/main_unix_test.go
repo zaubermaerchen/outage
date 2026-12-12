@@ -672,18 +672,29 @@ func TestProcessExitsOnUSR1WhileStdoutPipeIsFull(t *testing.T) {
 	}
 }
 
-func TestRunReportsEPIPE(t *testing.T) {
+func TestRunTreatsOutputEPIPEAsDownstreamDisconnect(t *testing.T) {
 	var stderr bytes.Buffer
 	code := run([]string{"signal:USR1"}, strings.NewReader("input"), failingWriter{err: syscall.EPIPE}, &stderr)
-	if code != 1 {
-		t.Fatalf("exit code = %d, want 1", code)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
 	}
-	if !strings.Contains(stderr.String(), "broken pipe") {
-		t.Fatalf("stderr = %q, want broken-pipe diagnostic", stderr.String())
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 }
 
-func TestProcessReportsDownstreamClosure(t *testing.T) {
+func TestRunReportsOtherOutputWriteErrors(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run([]string{"signal:USR1"}, strings.NewReader("input"), failingWriter{err: syscall.EIO}, &stderr)
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "input/output error") {
+		t.Fatalf("stderr = %q, want write diagnostic", stderr.String())
+	}
+}
+
+func TestProcessExitsZeroOnDownstreamClosure(t *testing.T) {
 	binary := buildOutage(t)
 	cmd := exec.Command(binary, "signal:SIGUSR1")
 	stdin, err := cmd.StdinPipe()
@@ -717,17 +728,9 @@ func TestProcessReportsDownstreamClosure(t *testing.T) {
 	waitErr := cmd.Wait()
 	waited = true
 	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(waitErr, &exitErr) {
-			t.Fatal(waitErr)
-		}
-		if exitErr.ExitCode() != 1 {
-			t.Fatalf("exit code = %d, want 1; stderr = %q", exitErr.ExitCode(), stderr.String())
-		}
-	} else {
-		t.Fatalf("exit code = 0, want 1; stderr = %q", stderr.String())
+		t.Fatalf("wait error = %v, want exit 0; stderr = %q", waitErr, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "broken pipe") {
-		t.Fatalf("stderr = %q, want broken-pipe diagnostic", stderr.String())
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
 }
