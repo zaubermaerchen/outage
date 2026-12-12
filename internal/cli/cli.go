@@ -7,6 +7,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -142,15 +143,28 @@ func parseEventsFDOptions(args []string) ([]string, int, bool, error) {
 	return conditionArgs, eventsFD, eventsFDSet, nil
 }
 
+// maxEventsFD is the largest descriptor number accepted: the C int limit,
+// independent of the platform's int width (shared spec O2.1).
+const maxEventsFD = math.MaxInt32
+
 func parseEventsFD(value string) (int, error) {
-	fd, err := strconv.Atoi(value)
+	// ParseInt with 64 bits accepts the same syntax as Atoi (including a
+	// leading sign) and keeps values above the 32-bit range distinguishable
+	// from syntax errors on every platform.
+	fd, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, fmt.Errorf("invalid file descriptor for --events-fd: %q out of range", value)
+		}
 		return 0, fmt.Errorf("invalid file descriptor for --events-fd: %w", err)
 	}
 	if fd < 3 {
 		return 0, errors.New("--events-fd must be at least 3")
 	}
-	return fd, nil
+	if fd > maxEventsFD {
+		return 0, fmt.Errorf("--events-fd must be at most %d", maxEventsFD)
+	}
+	return int(fd), nil
 }
 
 type conditionGroup struct {
