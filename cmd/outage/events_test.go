@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -234,10 +235,14 @@ func TestHandleConditionEventRechecksCopyBeforeCutoff(t *testing.T) {
 }
 
 func TestRunEventsFDRejectsInvalidDescriptorBeforeStream(t *testing.T) {
+	if !platformSupported {
+		t.Skip("outage exits 2 before running on this platform")
+	}
 	var output, diagnostics bytes.Buffer
 	status := run([]string{
 		"--events-fd",
-		strconv.Itoa(int(^uint(0) >> 1)),
+		// The largest accepted number; no process has it open.
+		strconv.Itoa(math.MaxInt32),
 		"duration:1h",
 	}, strings.NewReader("input"), &output, &diagnostics)
 	if status != exitArgError {

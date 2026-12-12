@@ -35,18 +35,34 @@ func validateEventDescriptor(fd int) error {
 	}
 }
 
-func setEventDescriptorNonInheritable(fd int) error {
-	_, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC)
+// setCloseOnExec sets FD_CLOEXEC on fd, keeping its other descriptor flags.
+// It never touches file status flags such as O_NONBLOCK (shared spec C7).
+func setCloseOnExec(fd int) error {
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	if err != nil {
+		return err
+	}
+	if flags&unix.FD_CLOEXEC != 0 {
+		return nil
+	}
+	_, err = unix.FcntlInt(uintptr(fd), unix.F_SETFD, flags|unix.FD_CLOEXEC)
 	return err
 }
 
+// duplicateEventFile is called only after validateEventDescriptor accepted fd.
+// Besides the duplicate that outage owns, it marks the caller's original
+// descriptor close-on-exec so that neither copy leaks into a process outage
+// might exec (shared spec G5). The caller still owns and may keep using fd.
 func duplicateEventFile(fd int) (*os.File, error) {
 	// Dup creates an inheritable descriptor. Hold ForkLock until CLOEXEC is set
-	// so a concurrent hook spawn cannot inherit the temporary descriptor.
+	// so a concurrent spawn cannot inherit the temporary descriptor.
 	syscall.ForkLock.RLock()
 	ownedFD, err := unix.Dup(fd)
 	if err == nil {
-		err = setEventDescriptorNonInheritable(ownedFD)
+		err = setCloseOnExec(ownedFD)
+		if err == nil {
+			err = setCloseOnExec(fd)
+		}
 		if err != nil {
 			_ = unix.Close(ownedFD)
 		}

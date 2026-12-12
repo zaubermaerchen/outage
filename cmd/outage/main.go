@@ -70,7 +70,7 @@ Options:
   --or CONDITION            Use CONDITION as an alternative group. May be
                             written as --or=CONDITION.
   --events-fd N             Write condition lifecycle events as JSONL to FD N.
-                             May be written as --events-fd=N; N must be at least 3.
+                             May be written as --events-fd=N; N must be 3 to 2147483647.
                              Unix requires a writable nonblocking pipe, FIFO, or
                              socket; Windows requires a
                              writable PIPE_NOWAIT pipe handle. The descriptor
@@ -121,6 +121,13 @@ func runWithClock(args []string, in io.Reader, out io.Writer, errOut io.Writer, 
 			return reportFailure(errOut, err)
 		}
 		return exitOK
+	}
+
+	// Meta-information options are handled above; everything else needs a
+	// supported platform (SPEC §2, §11.2 Q-6). Nothing has been read or written.
+	if !platformSupported {
+		writeDiagnostic(errOut, errors.New("outage is not supported on this platform"))
+		return exitArgError
 	}
 
 	clock = clock.normalized()
@@ -381,8 +388,4 @@ func (t inputErrorTagger) Read(p []byte) (int, error) {
 		err = &inputError{err: err}
 	}
 	return n, err
-}
-
-func writeDiagnostic(errOut io.Writer, err error) {
-	_, _ = fmt.Fprintf(errOut, "outage: %v\n", err)
 }

@@ -151,7 +151,7 @@ while reading stdin is still an input error (status 1). On Windows and other
 platforms, a stdout write failure keeps exiting with status 1 and a diagnostic.
 
 For machine-readable lifecycle observations, pass an inherited observation
-descriptor with `--events-fd N` (or `--events-fd=N`), where `N` is at least 3.
+descriptor with `--events-fd N` (or `--events-fd=N`), where `N` is between 3 and 2147483647.
 On Unix, `N` must be a writable pipe, FIFO, or socket that already has
 `O_NONBLOCK` set. On Windows, it must be a writable pipe handle whose
 `PIPE_NOWAIT` mode is already set and can be verified. `outage` validates the
@@ -166,7 +166,9 @@ producer | outage --events-fd 3 duration:30s | consumer
 ```
 
 The supervisor owns and configures the descriptor. `outage` duplicates it for
-its own writes, never closes or changes the caller's descriptor, and the
+its own writes. It never closes the caller's descriptor or changes its status
+flags (such as `O_NONBLOCK`); on Unix-like systems it marks the descriptor
+close-on-exec within outage's own process, and the
 caller must keep the required nonblocking or `PIPE_NOWAIT` mode while `outage`
 runs. Regular files, devices, read-only pipe handles, blocking descriptors,
 and unverifiable handles are rejected because event delivery must not block
@@ -236,7 +238,7 @@ and the producer. Stopping the producer itself is not guaranteed.
 - `--describe` prints the standalone machine-readable self-description. Help
   still takes priority when both tokens appear.
 - Standalone `--version` prints the version.
-- `--events-fd N` (or `--events-fd=N`) enables JSONL condition lifecycle events on inherited descriptor `N`; `N` must be at least 3 and the option may be specified only once. Unix requires a writable nonblocking pipe, FIFO, or socket; Windows requires a writable, verifiable `PIPE_NOWAIT` pipe handle. The descriptor is checked before stdin processing, remains owned by the caller, and runtime delivery failures disable further records while attempting one warning.
+- `--events-fd N` (or `--events-fd=N`) enables JSONL condition lifecycle events on inherited descriptor `N`; `N` must be between 3 and 2147483647 and the option may be specified only once. Unix requires a writable nonblocking pipe, FIFO, or socket; Windows requires a writable, verifiable `PIPE_NOWAIT` pipe handle. The descriptor is checked before stdin processing, remains owned by the caller, and runtime delivery failures disable further records while attempting one warning.
 
 ## Migrating to v0.6.0
 
@@ -251,14 +253,27 @@ and the producer. Stopping the producer itself is not guaranteed.
 - SIGPIPE is now subscribed at the start of the process instead of being
   ignored after argument parsing, so a closed stderr cannot terminate `outage`
   during startup either.
+- Diagnostics for startup errors (exit status 2) and for failures while running
+  (exit status 1) are written with a bound of 200 ms, so a closed or full
+  stderr no longer delays or changes the exit status.
+- `--events-fd N` with `N` above 2147483647 is now a startup error (status 2).
+  Earlier versions accepted values up to the platform's `int` limit.
+- On Unix-like systems, the descriptor passed to `--events-fd` is now also
+  marked close-on-exec (the duplicate already was). Its status flags, such as
+  `O_NONBLOCK`, are still left unchanged.
+- Platforms other than Unix-like systems and Windows (such as plan9, js/wasm,
+  and wasip1) now build. Every invocation except `--help`, `--version`, and
+  `--describe` exits with status 2 and a diagnostic there.
 
 ## Platform support
 
 USR1 and USR2 events are supported on the Unix systems covered by the
 implementation, including Linux and macOS. Windows builds support help and
 version output, portable polling for `file:<path>` events, and portable
-`duration:<value>` and datetime events on all target platforms. Signal events
-remain unsupported on Windows.
+`duration:<value>` and datetime events. Signal events remain unsupported on
+Windows. On platforms other than Unix-like systems and Windows (for example
+plan9, js/wasm, and wasip1), outage builds, but every invocation other than
+`--help`, `--version`, and `--describe` exits with status 2.
 
 ## Installation
 

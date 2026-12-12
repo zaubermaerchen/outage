@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"runtime"
 	"strconv"
@@ -179,9 +180,14 @@ func TestUnixEventEmitterDisablesAfterShortSocketWrite(t *testing.T) {
 	}
 }
 
-func TestUnixEventEmitterPreservesCallerFlagsAndInheritance(t *testing.T) {
+func TestUnixEventEmitterPreservesCallerStatusFlagsAndMarksCloseOnExec(t *testing.T) {
 	_, writeEvents := newObservationPipe(t)
 	fd := rawEventFD(t, writeEvents)
+	// A descriptor inherited from a caller is not close-on-exec, unlike one
+	// created by os.Pipe.
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
 	originalStatus, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -217,11 +223,38 @@ func TestUnixEventEmitterPreservesCallerFlagsAndInheritance(t *testing.T) {
 	if comparableEventStatusFlags(status) != comparableEventStatusFlags(originalStatus) {
 		t.Fatalf("caller status flags = %#x, want %#x", status, originalStatus)
 	}
-	if descriptor != originalDescriptor {
-		t.Fatalf("caller descriptor flags = %#x, want %#x", descriptor, originalDescriptor)
+	// The caller's original descriptor gets FD_CLOEXEC too (shared spec G5);
+	// its other descriptor flags stay as they were.
+	if descriptor != originalDescriptor|unix.FD_CLOEXEC {
+		t.Fatalf("caller descriptor flags = %#x, want %#x", descriptor, originalDescriptor|unix.FD_CLOEXEC)
 	}
 	if diagnostics.Len() != 0 {
 		t.Fatalf("diagnostics = %q, want empty", diagnostics.String())
+	}
+}
+
+func TestUnixRejectedEventDescriptorIsLeftUntouched(t *testing.T) {
+	regular, err := os.CreateTemp(t.TempDir(), "events-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer regular.Close()
+	fd := rawEventFD(t, regular)
+	// Clear FD_CLOEXEC (os.CreateTemp sets it) so any change is visible.
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	var diagnostics bytes.Buffer
+	status := run([]string{"--events-fd", strconv.Itoa(fd), "duration:1h"}, strings.NewReader(""), io.Discard, &diagnostics)
+	if status != exitArgError {
+		t.Fatalf("run() status = %d, want %d", status, exitArgError)
+	}
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags != 0 {
+		t.Fatalf("rejected descriptor flags = %#x, want 0", flags)
 	}
 }
 
@@ -374,6 +407,11 @@ func TestRunEventsFDDoesNotWaitForFullConsumer(t *testing.T) {
 	if err := unix.SetNonblock(writeFD, true); err != nil {
 		t.Fatal(err)
 	}
+	// os.Pipe sets FD_CLOEXEC, so clear it first; otherwise the check below
+	// would pass even if run() never marked the caller's descriptor.
+	if _, err := unix.FcntlInt(uintptr(writeFD), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
 	originalFlags, err := unix.FcntlInt(uintptr(writeFD), unix.F_GETFL, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -434,7 +472,9 @@ func TestRunEventsFDDoesNotWaitForFullConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if descriptor != originalDescriptor {
-		t.Fatalf("caller descriptor flags = %#x, want %#x", descriptor, originalDescriptor)
+	// The caller's original descriptor gets FD_CLOEXEC too (shared spec G5);
+	// its other descriptor flags stay as they were.
+	if descriptor != originalDescriptor|unix.FD_CLOEXEC {
+		t.Fatalf("caller descriptor flags = %#x, want %#x", descriptor, originalDescriptor|unix.FD_CLOEXEC)
 	}
 }
