@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
-// failureDeadline only decides failure: the bounded write itself takes at most
-// diagFlushTimeout, so a healthy run never waits for it.
-const failureDeadline = 10 * time.Second
+// failureDeadline only decides failure. A blocked diagnostic is abandoned
+// after diagFlushTimeout (200ms), so a deadline of a few times that catches a
+// regression to a much longer wait while leaving room for CI scheduling.
+const failureDeadline = 1 * time.Second
 
 // runWithin runs fn and fails the test if it does not return in time.
 func runWithin(t *testing.T, fn func() int) int {
@@ -70,6 +71,9 @@ func TestPreStartDiagnosticsDoNotBlockOnStderr(t *testing.T) {
 }
 
 func TestRuntimeDiagnosticsDoNotBlockOnStderr(t *testing.T) {
+	if !platformSupported {
+		t.Skip("outage exits 2 before running on this platform")
+	}
 	code := runWithin(t, func() int {
 		return run([]string{"duration:1h"}, strings.NewReader("input"), failingWriter{err: errors.New("write failed")}, blockedWriter(t))
 	})

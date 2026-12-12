@@ -235,6 +235,9 @@ func TestHandleConditionEventRechecksCopyBeforeCutoff(t *testing.T) {
 }
 
 func TestRunEventsFDRejectsInvalidDescriptorBeforeStream(t *testing.T) {
+	if !platformSupported {
+		t.Skip("outage exits 2 before running on this platform")
+	}
 	var output, diagnostics bytes.Buffer
 	status := run([]string{
 		"--events-fd",
