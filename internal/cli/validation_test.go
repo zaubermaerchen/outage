@@ -106,3 +106,20 @@ func TestParseORGroupsCheckAllSyntaxBeforePlatformCapability(t *testing.T) {
 		t.Fatalf("error = %q, want malformed member diagnostic before signal capability", err)
 	}
 }
+
+func TestParseEventsFDUpperBound(t *testing.T) {
+	for _, value := range []string{"3", "+3", "2147483647"} {
+		if _, err := Parse([]string{"--events-fd", value, "duration:1s"}, time.UTC); err != nil {
+			t.Errorf("--events-fd %s: unexpected error: %v", value, err)
+		}
+	}
+	for _, value := range []string{"2147483648", "4294967299", "99999999999999999999", "-99999999999999999999"} {
+		_, err := Parse([]string{"--events-fd=" + value, "duration:1s"}, time.UTC)
+		if err == nil {
+			t.Errorf("--events-fd=%s: want error", value)
+		}
+	}
+	if _, err := Parse([]string{"--events-fd=99999999999999999999", "duration:1s"}, time.UTC); err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Errorf("overflowing value error = %v, want out of range", err)
+	}
+}

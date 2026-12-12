@@ -30,6 +30,18 @@ jobs:
           fi
       - name: Staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.1 -checks='SA*,S*,U*' ./...
+      # outage builds on platforms other than Unix-like systems and Windows and
+      # exits 2 there (docs/SPEC.md §2). Keep those builds compiling, and run
+      # the platform guard tests under Node.js for js/wasm.
+      - name: Vet other platforms
+        shell: bash
+        run: |
+          GOOS=plan9 go vet ./...
+          GOOS=js GOARCH=wasm go vet ./...
+          GOOS=wasip1 GOARCH=wasm go vet ./...
+      - name: Test platform guard on js/wasm
+        shell: bash
+        run: GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./cmd/outage -run 'TestUnsupportedPlatform|TestRuntimeDiagnosticsDoNotBlockOnStderr|TestRunEventsFDRejectsInvalidDescriptorBeforeStream' -v
 
   test:
     name: Test (${{ matrix.os }})
