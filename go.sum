@@ -1,2 +1,4 @@
+github.com/zaubermaerchen/lapid v0.1.0 h1:VkezQ++Js/uzM+H+g5RlThp1PeCMB68VG95lk4HQma0=
+github.com/zaubermaerchen/lapid v0.1.0/go.mod h1:F5AE5CXXTKu6+dhLCWzau4ye99UJKRYyZ5rf57rFHZA=
 golang.org/x/sys v0.29.0 h1:TPYlXGxvx1MGTn2GiZDhnjPA9wZzZeGKHHmKhHYvgaU=
 golang.org/x/sys v0.29.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=

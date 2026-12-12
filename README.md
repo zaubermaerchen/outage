@@ -190,6 +190,102 @@ fails or is short, outage warns once on stderr where possible, disables
 further event output, and continues normal processing. A short write may leave
 an incomplete final JSONL record. The descriptor remains owned by the caller.
 
+## `--pidfile`
+
+`--pidfile PATH` and `--pidfile=PATH` write the process ID of `outage` to `PATH`
+so that a supervisor or script can send `outage` its control signals
+(`signal:USR1`, `signal:USR2`) and stop it. The file is created with
+[lapid](https://github.com/zaubermaerchen/lapid), which links a fully written
+file into place and never overwrites an existing one, and is removed when
+`outage` exits. `PATH` is resolved to an absolute path at startup, so a later
+change of the working directory cannot move it. Use `--pidfile=PATH` for a
+`PATH` that looks like an option. The option may be given once, and an empty
+`PATH` is an error. It is available on Unix-like systems only; elsewhere
+`--pidfile` is a startup validation error (exit status 2).
+
+Precondition: the directory that holds the PID file must be writable only by the
+user that runs `outage` and by root. `outage` removes the file only if it is
+still the one it created, but that check and the removal are not atomic, so
+another user who can write to the directory could replace the file in between.
+Use a private directory such as one created by systemd's `RuntimeDirectory=`,
+`/run` (for a service), or `$XDG_RUNTIME_DIR` (for a user), not a shared one
+such as `/tmp`.
+
+`outage` exits on its own at the end of its input (and as soon as a condition is
+satisfied), so a script that wants to send it a signal needs an input that stays
+open. The example below uses a FIFO that the script holds open itself; a real
+producer would write to file descriptor 3. It uses a fresh directory per run, so
+a file left by an earlier run can neither be mistaken for this run's file nor
+hide a startup failure. `mktemp -d` creates a directory that only the current
+user can write to, and the example stops if it fails. The script waits until
+the PID file exists or `outage` has exited (for example with status 2). It sends
+the signal only in the first case and exits with `outage`'s status:
+
+```sh
+dir=$(mktemp -d) || exit 1
+mkfifo "$dir/in" || { rm -rf "$dir"; exit 1; }
+exec 3<>"$dir/in"
+outage --pidfile "$dir/outage.pid" signal:USR1 <"$dir/in" 3>&- >output.log &
+job=$!
+while [ ! -e "$dir/outage.pid" ] && kill -0 "$job" 2>/dev/null; do sleep 0.1; done
+[ -e "$dir/outage.pid" ] && kill -USR1 "$job"
+wait "$job"
+status=$?
+exec 3>&-
+rm -rf "$dir"
+exit "$status"
+```
+
+The PID in the file is the PID of `outage`, here also available as `$!`.
+Opening the FIFO for reading and writing with `<>` does not block (a Linux, BSD,
+and macOS behavior that POSIX leaves unspecified), and the script's descriptor 3
+keeps the input from reaching end of file, so once the PID file exists the PID
+still belongs to `outage`. `3>&-` closes that descriptor in `outage` itself:
+otherwise `outage` would hold a write end of its own input, and closing the
+script's descriptor would never produce end of file. The shell cannot close the gap between checking the file
+and sending the signal completely: if `outage` ends in between anyway (for
+example because of a termination signal from elsewhere), the shell reaps it and
+the signal could reach a process that reused its PID.
+
+Operational notes:
+
+- The PID file appears only after `outage` has subscribed to its control
+  signals, armed its timers, and probed its `file:` conditions, and before it
+  reads standard input. Its existence therefore means `outage` is ready: send
+  `USR1` or `USR2` only after the file exists, because an earlier signal is not
+  received by `outage` and may terminate it by the default action.
+- If a condition already holds at startup (for example `duration:0s` or an
+  existing `file:` path), `outage` still creates the PID file, then removes it
+  and exits 0 without reading stdin. A script must not insist on seeing the
+  file: the loop above also stops when `outage` has exited.
+- If a file already exists at `PATH`, or the file cannot be created, `outage`
+  exits with status 2, writes nothing to stdout and no `--events-fd` events,
+  and does not read stdin. An existing file is never overwritten. A file left
+  behind by an `outage` that was killed with `SIGKILL` (or that crashed or lost
+  power) is not cleaned up and must be removed before the next start.
+- Do not trust the PID in a leftover file: the process ID may have been reused
+  by an unrelated process. `outage` does not lock the file, check whether the
+  recorded process is alive, or read it.
+- The parent directory is not created; create it first. `outage` does not call
+  `fsync`.
+- The file is removed after a satisfied condition (after its `--events-fd`
+  events), at the end of input, when the reader of stdout goes away, and after
+  a runtime error, before `outage` exits. If removal fails (for example because
+  someone replaced or removed the file), `outage` writes a warning to stderr and
+  keeps its exit status.
+- With `--pidfile`, `outage` also catches `SIGTERM`, `SIGINT`, and `SIGHUP`. It
+  removes the PID file without waiting for any stdin or stdout I/O, then
+  re-raises the same signal, so a parent sees termination by that signal. Data
+  that is still being written is discarded, and a warning written during this
+  exit may be lost. Once termination has begun, `outage` writes no further
+  `--events-fd` events; a condition and a termination signal that arrive at the
+  same moment may still produce the cutoff events before the signal ends the
+  process. A signal that was ignored
+  when `outage` started (for example `SIGHUP` under `nohup`) stays ignored.
+  Without `--pidfile`, `outage` catches none of these signals and the Go default
+  applies, as before.
+- `--pidfile` has no effect with `--help`, `--version`, or `--describe`.
+
 ## Machine-readable self-description
 
 Use `--describe` to print one compact JSON object describing the current CLI,
@@ -202,12 +298,20 @@ outage --describe
 `--describe` is standalone and exits without reading stdin, copying the stream,
 starting condition monitoring, or opening an event descriptor. It reports the
 same build version as `--version`. `--help` has priority if it appears with
-`--describe`; other combinations with conditions, `--or`, `--events-fd`, or
-`--version` are argument errors. The description uses schema version `1`;
+`--describe`; other combinations with conditions, `--or`, `--events-fd`,
+`--pidfile`, or `--version` are argument errors. The description uses schema version `1`;
 consumers should preserve the meaning of existing fields and ignore unknown
 fields so compatible additions can be introduced later. `side_effects` is
 empty because stream cutoff is outage's core operation rather than an external
 side effect.
+
+The top-level `capabilities` field lists only the optional features that work on
+the running platform: `{"pidfile":true,"events_fd":{"profile":"best-effort"}}`
+on Unix-like systems, `{"events_fd":{"profile":"best-effort"}}` on Windows, and
+`{}` on other platforms. `cli_schema` lists `--events-fd` and `--pidfile` on
+every platform, whether or not they work there. The `eof` and `error` entries
+of `state_machine` are lifecycle triggers, not `--events-fd` events (only
+`condition-triggered` and `stream-cutoff` are; see `event_fd_events`).
 
 ## Guarantee boundary
 
@@ -238,6 +342,8 @@ and the producer. Stopping the producer itself is not guaranteed.
 - `--describe` prints the standalone machine-readable self-description. Help
   still takes priority when both tokens appear.
 - Standalone `--version` prints the version.
+- `--pidfile PATH` (or `--pidfile=PATH`) writes the process ID to `PATH` and
+  removes it on exit; see [`--pidfile`](#--pidfile).
 - `--events-fd N` (or `--events-fd=N`) enables JSONL condition lifecycle events on inherited descriptor `N`; `N` must be between 3 and 2147483647 and the option may be specified only once. Unix requires a writable nonblocking pipe, FIFO, or socket; Windows requires a writable, verifiable `PIPE_NOWAIT` pipe handle. The descriptor is checked before stdin processing, remains owned by the caller, and runtime delivery failures disable further records while attempting one warning.
 
 ## Migrating to v0.6.0
@@ -264,8 +370,20 @@ and the producer. Stopping the producer itself is not guaranteed.
 - Platforms other than Unix-like systems and Windows (such as plan9, js/wasm,
   and wasip1) now build. Every invocation except `--help`, `--version`, and
   `--describe` exits with status 2 and a diagnostic there.
+- New option `--pidfile PATH` (Unix-like systems only); see
+  [`--pidfile`](#--pidfile) for the directory precondition and the
+  termination-signal behavior. Only when `--pidfile` is given, `SIGTERM`,
+  `SIGINT`, and `SIGHUP` are caught: `outage` removes the PID file and then ends
+  by the same signal. Without it nothing changes.
+- `--describe` has a new top-level `capabilities` field, and `cli_schema` now
+  lists the `--pidfile` option (on every platform, whether or not it works
+  there). Consumers that validate the exact set of top-level fields or options
+  must accept these additions.
 
 ## Platform support
+
+`--pidfile` is available on Unix-like systems only; on Windows and other
+platforms it is a startup validation error (exit status 2).
 
 USR1 and USR2 events are supported on the Unix systems covered by the
 implementation, including Linux and macOS. Windows builds support help and

@@ -49,7 +49,7 @@ func TestEPIPEPrecedenceReadyCopyCompletion(t *testing.T) {
 			copyDone := make(chan error, 1)
 			copyDone <- tc.copyErr()
 
-			if got := waitForCopyOrCondition(events, copyDone, emitter, &diagnostics); got != tc.wantStatus {
+			if got := settleExit(waitForCopyOrCondition(events, copyDone, emitter, nil), &diagnostics); got != tc.wantStatus {
 				t.Fatalf("waitForCopyOrCondition status = %d, want %d; diagnostics = %q", got, tc.wantStatus, diagnostics.String())
 			}
 			emitter.close()
@@ -91,7 +91,7 @@ func TestEPIPEPrecedenceRechecksCopyBeforeCutoff(t *testing.T) {
 			copyDone := make(chan error, 1)
 			copyDone <- tc.copyErr()
 
-			if got := handleConditionEvent(!tc.eventClosed, copyDone, emitter, &diagnostics); got != tc.wantStatus {
+			if got := settleExit(handleConditionEvent(!tc.eventClosed, copyDone, emitter, nil), &diagnostics); got != tc.wantStatus {
 				t.Fatalf("handleConditionEvent status = %d, want %d; diagnostics = %q", got, tc.wantStatus, diagnostics.String())
 			}
 			emitter.close()

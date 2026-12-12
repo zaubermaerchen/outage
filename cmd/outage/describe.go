@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"strings"
 )
 
 type description struct {
@@ -15,6 +16,29 @@ type description struct {
 	StreamSemantics streamDescription `json:"stream_semantics"`
 	StateMachine    stateDescription  `json:"state_machine"`
 	SideEffects     []sideEffect      `json:"side_effects"`
+	// Capabilities is appended after the v0.5.x fields so their order is
+	// unchanged (SPEC §8).
+	Capabilities capabilitiesDescription `json:"capabilities"`
+}
+
+// capabilitiesDescription lists only the part-2 features that work on the
+// running platform (shared spec C2, appendix A-3). The field order is the
+// order in SPEC §8; with neither feature it encodes as {}.
+type capabilitiesDescription struct {
+	Pidfile  bool                `json:"pidfile,omitempty"`
+	EventsFD *eventsFDCapability `json:"events_fd,omitempty"`
+}
+
+type eventsFDCapability struct {
+	Profile string `json:"profile"`
+}
+
+func newCapabilities(pidfile, eventsFD bool) capabilitiesDescription {
+	capabilities := capabilitiesDescription{Pidfile: pidfile}
+	if eventsFD {
+		capabilities.EventsFD = &eventsFDCapability{Profile: "best-effort"}
+	}
+	return capabilities
 }
 
 type cliDescription struct {
@@ -100,10 +124,25 @@ type stateTransition struct {
 
 type sideEffect struct{}
 
+// describeRequested reports whether --describe appears as an argument of its
+// own. It skips the separate value that internal/cli consumes: always for
+// --pidfile, and for --events-fd only when the next argument does not start
+// with "--" (otherwise the parser reports a missing value, so "--events-fd
+// --describe" still asks for --describe). "--pidfile --describe" therefore
+// means the same as "--pidfile=--describe". --or does not take part: its next
+// argument is parsed as a condition, and a "--"-prefixed one is an unknown
+// option there, never a value.
 func describeRequested(args []string) bool {
-	for _, arg := range args {
-		if arg == "--describe" {
+	for index := 0; index < len(args); index++ {
+		switch args[index] {
+		case "--describe":
 			return true
+		case "--pidfile":
+			index++
+		case "--events-fd":
+			if index+1 < len(args) && !strings.HasPrefix(args[index+1], "--") {
+				index++
+			}
 		}
 	}
 	return false
@@ -119,7 +158,7 @@ func newDescription() description {
 				{
 					Name:       "--describe",
 					Type:       "boolean",
-					Conflicts:  []string{"--version", "--events-fd", "--or", "CONDITION"},
+					Conflicts:  []string{"--version", "--events-fd", "--pidfile", "--or", "CONDITION"},
 					Standalone: true,
 				},
 				{
@@ -132,12 +171,19 @@ func newDescription() description {
 				{
 					Name:       "--version",
 					Type:       "boolean",
-					Conflicts:  []string{"--describe", "--events-fd", "--or", "CONDITION"},
+					Conflicts:  []string{"--describe", "--events-fd", "--pidfile", "--or", "CONDITION"},
 					Standalone: true,
 				},
 				{
 					Name:      "--events-fd",
 					Type:      "fd",
+					Conflicts: []string{"--describe", "--version"},
+				},
+				{
+					// Listed on every platform; capabilities says whether it
+					// works here (SPEC §8).
+					Name:      "--pidfile",
+					Type:      "path",
 					Conflicts: []string{"--describe", "--version"},
 				},
 				{
@@ -224,7 +270,8 @@ func newDescription() description {
 				{From: "monitoring", Event: "error", To: "error"},
 			},
 		},
-		SideEffects: []sideEffect{},
+		SideEffects:  []sideEffect{},
+		Capabilities: newCapabilities(pidfileSupported, platformSupported),
 	}
 }
 

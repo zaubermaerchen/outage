@@ -69,6 +69,7 @@ func TestRunDescribeEmitsCompactMetadataWithoutRuntimeProcessing(t *testing.T) {
 		"stream_semantics",
 		"state_machine",
 		"side_effects",
+		"capabilities",
 	}
 	if len(document) != len(wantFields) {
 		t.Fatalf("top-level field count = %d, want %d: %#v", len(document), len(wantFields), document)
@@ -186,6 +187,7 @@ func TestRunDescribeMetadataIsComplete(t *testing.T) {
 		"--help":      "boolean",
 		"--version":   "boolean",
 		"--events-fd": "fd",
+		"--pidfile":   "path",
 		"--or":        "condition",
 	}
 	if len(document.CLISchema.Options) != len(wantTypes) {
@@ -391,10 +393,11 @@ func TestDescriptionOptionMetadataMatchesDispatchRules(t *testing.T) {
 	}
 
 	wantConflicts := map[string][]string{
-		"--describe":  {"--version", "--events-fd", "--or", "CONDITION"},
+		"--describe":  {"--version", "--events-fd", "--pidfile", "--or", "CONDITION"},
 		"--help":      nil,
-		"--version":   {"--describe", "--events-fd", "--or", "CONDITION"},
+		"--version":   {"--describe", "--events-fd", "--pidfile", "--or", "CONDITION"},
 		"--events-fd": {"--describe", "--version"},
+		"--pidfile":   {"--describe", "--version"},
 		"--or":        {"--describe", "--version"},
 		"CONDITION":   {"--describe", "--version"},
 	}

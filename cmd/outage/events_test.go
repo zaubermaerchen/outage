@@ -37,6 +37,15 @@ func (reader *eventsTrackingReader) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
+// settleExit writes the diagnostic of a result the way execute does after it
+// removed the PID file, and returns the status.
+func settleExit(result exitResult, diagnostics io.Writer) int {
+	if result.diagnostic != nil {
+		writeDiagnostic(diagnostics, result.diagnostic)
+	}
+	return result.status
+}
+
 type eventDiagnostics struct {
 	mu      sync.Mutex
 	data    bytes.Buffer
@@ -195,7 +204,7 @@ func TestWaitForCopyOrConditionPrioritizesReadyCopyCompletion(t *testing.T) {
 			copyDone := make(chan error, 1)
 			copyDone <- tc.copyErr
 
-			if got := waitForCopyOrCondition(events, copyDone, emitter, &diagnostics); got != tc.wantStatus {
+			if got := settleExit(waitForCopyOrCondition(events, copyDone, emitter, nil), &diagnostics); got != tc.wantStatus {
 				t.Fatalf("waitForCopyOrCondition status = %d, want %d; diagnostics = %q", got, tc.wantStatus, diagnostics.String())
 			}
 			emitter.close()
@@ -223,7 +232,7 @@ func TestHandleConditionEventRechecksCopyBeforeCutoff(t *testing.T) {
 			copyDone := make(chan error, 1)
 			copyDone <- errors.New("read failed")
 
-			if got := handleConditionEvent(!eventClosed, copyDone, emitter, &diagnostics); got != exitCopyError {
+			if got := settleExit(handleConditionEvent(!eventClosed, copyDone, emitter, nil), &diagnostics); got != exitCopyError {
 				t.Fatalf("handleConditionEvent status = %d, want %d; diagnostics = %q", got, exitCopyError, diagnostics.String())
 			}
 			emitter.close()
