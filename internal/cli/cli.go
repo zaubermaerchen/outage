@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,9 @@ type Plan struct {
 	Groups      [][]int
 	EventsFD    int
 	EventsFDSet bool
+	// Pidfile is the absolute PID file path; empty means --pidfile was not
+	// given (SPEC §3.4, §7).
+	Pidfile string
 }
 
 // HelpRequested reports whether the command-line invocation contains either
@@ -75,7 +79,7 @@ func Parse(args []string, location *time.Location) (Plan, error) {
 }
 
 func parseWithSignalSupport(args []string, location *time.Location, supported func() bool) (Plan, error) {
-	conditionArgs, eventsFD, eventsFDSet, err := parseEventsFDOptions(args)
+	conditionArgs, eventsFD, eventsFDSet, pidfile, err := parseValueOptions(args)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -103,44 +107,84 @@ func parseWithSignalSupport(args []string, location *time.Location, supported fu
 	}
 	plan.EventsFD = eventsFD
 	plan.EventsFDSet = eventsFDSet
+	plan.Pidfile = pidfile
 	return plan, nil
 }
 
-func parseEventsFDOptions(args []string) ([]string, int, bool, error) {
-	conditionArgs := make([]string, 0, len(args))
-	eventsFD := 0
-	eventsFDSet := false
+// parseValueOptions extracts --events-fd and --pidfile and returns the
+// remaining arguments. The separate value of --events-fd must not look like an
+// option, but the separate value of --pidfile is taken as it is, so "--pidfile
+// --describe" and "--pidfile=--describe" mean the same (SPEC §3.4).
+func parseValueOptions(args []string) (rest []string, eventsFD int, eventsFDSet bool, pidfile string, err error) {
+	rest = make([]string, 0, len(args))
+	pidfileSet := false
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		switch {
 		case arg == "--events-fd":
 			if eventsFDSet {
-				return nil, 0, false, errors.New("--events-fd specified more than once")
+				return nil, 0, false, "", errors.New("--events-fd specified more than once")
 			}
 			valueIndex := index + 1
 			if valueIndex >= len(args) || strings.HasPrefix(args[valueIndex], "--") {
-				return nil, 0, false, errors.New("missing value for --events-fd")
+				return nil, 0, false, "", errors.New("missing value for --events-fd")
 			}
 			value, err := parseEventsFD(args[valueIndex])
 			if err != nil {
-				return nil, 0, false, err
+				return nil, 0, false, "", err
 			}
 			eventsFD, eventsFDSet = value, true
 			index = valueIndex
 		case strings.HasPrefix(arg, "--events-fd="):
 			if eventsFDSet {
-				return nil, 0, false, errors.New("--events-fd specified more than once")
+				return nil, 0, false, "", errors.New("--events-fd specified more than once")
 			}
 			value, err := parseEventsFD(strings.TrimPrefix(arg, "--events-fd="))
 			if err != nil {
-				return nil, 0, false, err
+				return nil, 0, false, "", err
 			}
 			eventsFD, eventsFDSet = value, true
+		case arg == "--pidfile":
+			if pidfileSet {
+				return nil, 0, false, "", errors.New("--pidfile may only be specified once")
+			}
+			index++
+			if index == len(args) {
+				return nil, 0, false, "", errors.New("missing value for --pidfile")
+			}
+			value, err := parsePidfile(args[index])
+			if err != nil {
+				return nil, 0, false, "", err
+			}
+			pidfile, pidfileSet = value, true
+		case strings.HasPrefix(arg, "--pidfile="):
+			if pidfileSet {
+				return nil, 0, false, "", errors.New("--pidfile may only be specified once")
+			}
+			value, err := parsePidfile(strings.TrimPrefix(arg, "--pidfile="))
+			if err != nil {
+				return nil, 0, false, "", err
+			}
+			pidfile, pidfileSet = value, true
 		default:
-			conditionArgs = append(conditionArgs, arg)
+			rest = append(rest, arg)
 		}
 	}
-	return conditionArgs, eventsFD, eventsFDSet, nil
+	return rest, eventsFD, eventsFDSet, pidfile, nil
+}
+
+// parsePidfile resolves the PID file path to an absolute one now, so a later
+// change of the working directory cannot move the file (SPEC §7; shared spec
+// O1). It does not touch the file system.
+func parsePidfile(value string) (string, error) {
+	if value == "" {
+		return "", errors.New("--pidfile requires a non-empty path")
+	}
+	abs, err := filepath.Abs(value)
+	if err != nil {
+		return "", fmt.Errorf("invalid --pidfile path %q: %w", value, err)
+	}
+	return abs, nil
 }
 
 // maxEventsFD is the largest descriptor number accepted: the C int limit,

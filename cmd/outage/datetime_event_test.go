@@ -219,8 +219,10 @@ func (r *datetimeFirstReadGate) Read(p []byte) (int, error) {
 		r.delivered = true
 		close(r.started)
 		<-r.release
+		// The blocked read ends here; the copy loop stops forwarding after the
+		// cutoff and does not read again, so this is the cleanup signal.
+		close(r.done)
 		return copy(p, []byte("deadline-opened")), nil
 	}
-	close(r.done)
 	return 0, io.EOF
 }
