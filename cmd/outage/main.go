@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/zaubermaerchen/outage/internal/cli"
@@ -275,15 +276,24 @@ func execute(args []string, in io.Reader, out io.Writer, errOut io.Writer, clock
 	if hookBeforeOutputWrite != nil {
 		streamOutput = hookedWriter{w: out, before: hookBeforeOutputWrite}
 	}
+	// Forwarding stops at the cutoff, before the exit path cleans up, since the
+	// bounded stderr diagnostics written there (up to 200 ms each) must not be
+	// followed by forwarded input (SPEC §4-5). A termination does not stop
+	// forwarding here: it owns the exit and never waits on this goroutine or on
+	// stdin/stdout. Including it let the copy report a nil result before the
+	// in-stream condition path ran.
+	stream := &streamState{}
 	copyDone := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(streamOutput, inputErrorTagger{r: in})
-		copyDone <- err
+		copyDone <- forwardStream(streamOutput, in, stream.stopped)
 	}()
 
-	result := waitForCopyOrCondition(events, copyDone, emitter, pidfile)
+	result := waitForCopyOrCondition(events, copyDone, emitter, pidfile, stream)
 	// Claim the exit and remove the PID file before the diagnostic, which may
 	// stall on a full stderr (shared spec C6).
+	// Every other cause (end of input, errors) also ends forwarding before the
+	// cleanup, so nothing is forwarded once the cleanup started.
+	stream.stop()
 	pidfile.finishNormal(errOut)
 	if result.diagnostic != nil {
 		writeDiagnostic(errOut, result.diagnostic)
@@ -301,8 +311,8 @@ var hookBeforeOutputWrite func()
 // that a termination has already begun, right before it stops writing events.
 var hookConditionEnding func()
 
-// hookedWriter runs before before every write. It is used only when the test
-// hook is set, so production keeps the plain writer and its ReaderFrom path.
+// hookedWriter runs before every write. It is used only when the test hook is
+// set; production passes out to forwardStream unwrapped.
 type hookedWriter struct {
 	w      io.Writer
 	before func()
@@ -325,7 +335,7 @@ type exitResult struct {
 // output is disabled. With event output enabled, it checks terminal input
 // completion before selecting a condition event so copy/EOF outcomes are not
 // suppressed when both channels become ready at the same time.
-func waitForCopyOrCondition(events <-chan condition.Event, copyDone <-chan error, emitter *eventEmitter, pidfile *pidfileRuntime) exitResult {
+func waitForCopyOrCondition(events <-chan condition.Event, copyDone <-chan error, emitter *eventEmitter, pidfile *pidfileRuntime, stream *streamState) exitResult {
 	if emitter == nil {
 		for {
 			select {
@@ -348,13 +358,13 @@ func waitForCopyOrCondition(events <-chan condition.Event, copyDone <-chan error
 
 	select {
 	case _, ok := <-events:
-		return handleConditionEvent(ok, copyDone, emitter, pidfile)
+		return handleConditionEvent(ok, copyDone, emitter, pidfile, stream)
 	case err := <-copyDone:
 		return copyResult(err)
 	}
 }
 
-func handleConditionEvent(open bool, copyDone <-chan error, emitter *eventEmitter, pidfile *pidfileRuntime) exitResult {
+func handleConditionEvent(open bool, copyDone <-chan error, emitter *eventEmitter, pidfile *pidfileRuntime, stream *streamState) exitResult {
 	// A copy result may become ready while the condition event is being
 	// selected. Check it before treating the event as a cutoff, including when
 	// the condition stream has closed without an event.
@@ -375,7 +385,14 @@ func handleConditionEvent(open bool, copyDone <-chan error, emitter *eventEmitte
 		}
 		pidfile.wait()
 	}
+	// Stop forwarding first, so stdin input that arrives after the cutoff is not
+	// forwarded. Event writes do not block (warnings are asynchronous); the
+	// cleanup after them can wait on bounded stderr diagnostics (up to 200 ms each).
+	stream.stop()
 	emitCutoffEvents(emitter)
+	if hookCutoffEventsWritten != nil {
+		hookCutoffEventsWritten()
+	}
 	return exitResult{status: exitOK}
 }
 
@@ -514,23 +531,78 @@ func reportFailure(errOut io.Writer, err error) int {
 	return exitCopyError
 }
 
-// inputError marks a failure that came from reading stdin, so that io.Copy's
-// single error return can be told apart from an output write failure.
+// inputError marks a failure that came from reading stdin, so that the single
+// error forwardStream returns can be told apart from an output write failure.
 type inputError struct{ err error }
 
 func (e *inputError) Error() string { return e.err.Error() }
 func (e *inputError) Unwrap() error { return e.err }
 
-// inputErrorTagger wraps non-EOF read errors in *inputError. It forwards only
-// Read, so io.Copy never sees the input as an *os.File and uses a plain
-// read/write loop (no copy_file_range or splice); this keeps read errors
-// distinguishable from write errors. io.EOF is passed through unwrapped.
-type inputErrorTagger struct{ r io.Reader }
+// streamState records that forwarding stopped. A nil *streamState is never
+// stopped (in-process callers that have no copy loop).
+type streamState struct{ flag atomic.Bool }
 
-func (t inputErrorTagger) Read(p []byte) (int, error) {
-	n, err := t.r.Read(p)
-	if err != nil && err != io.EOF {
-		err = &inputError{err: err}
+func (s *streamState) stop() {
+	if s != nil {
+		s.flag.Store(true)
 	}
-	return n, err
+}
+
+func (s *streamState) stopped() bool { return s != nil && s.flag.Load() }
+
+// hookInputRead is a test-only injection point (nil in production). It runs
+// after every read of stdin returned, before the stop state is checked.
+var hookInputRead func()
+
+// hookCutoffEventsWritten is a test-only injection point (nil in production).
+// It runs after the cutoff events of a condition that holds while the stream is
+// forwarded were written, before the exit path removes the PID file.
+var hookCutoffEventsWritten func()
+
+// forwardStream copies src to dst until EOF, an error or stopped reports true.
+// It replaces io.Copy so that forwarding can end at the cutoff: the exit path
+// stops forwarding before it cleans up, and that cleanup can wait on bounded
+// stderr diagnostics, so a Read that is already pending must not be able to
+// forward input that arrived after the cutoff (SPEC §4-5).
+// stopped is checked before each Read and again before bytes returned by a
+// pending Read are written; those bytes are then dropped. A Write that has
+// already started may complete or be partial. Read errors other than io.EOF
+// are wrapped in *inputError; write errors are returned as they are. A nil
+// return means EOF or a stop.
+func forwardStream(dst io.Writer, src io.Reader, stopped func() bool) error {
+	buf := make([]byte, 32*1024)
+	for {
+		if stopped() {
+			return nil
+		}
+		n, readErr := src.Read(buf)
+		if hookInputRead != nil {
+			hookInputRead()
+		}
+		for written := 0; written < n; {
+			if stopped() {
+				return nil
+			}
+			w, err := dst.Write(buf[written:n])
+			if w < 0 || w > n-written {
+				w = 0
+				if err == nil {
+					err = errors.New("invalid write result")
+				}
+			}
+			written += w
+			if err != nil {
+				return err
+			}
+			if w == 0 {
+				return io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				return nil
+			}
+			return &inputError{err: readErr}
+		}
+	}
 }

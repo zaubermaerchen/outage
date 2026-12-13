@@ -204,7 +204,7 @@ func TestWaitForCopyOrConditionPrioritizesReadyCopyCompletion(t *testing.T) {
 			copyDone := make(chan error, 1)
 			copyDone <- tc.copyErr
 
-			if got := settleExit(waitForCopyOrCondition(events, copyDone, emitter, nil), &diagnostics); got != tc.wantStatus {
+			if got := settleExit(waitForCopyOrCondition(events, copyDone, emitter, nil, nil), &diagnostics); got != tc.wantStatus {
 				t.Fatalf("waitForCopyOrCondition status = %d, want %d; diagnostics = %q", got, tc.wantStatus, diagnostics.String())
 			}
 			emitter.close()
@@ -232,7 +232,7 @@ func TestHandleConditionEventRechecksCopyBeforeCutoff(t *testing.T) {
 			copyDone := make(chan error, 1)
 			copyDone <- errors.New("read failed")
 
-			if got := settleExit(handleConditionEvent(!eventClosed, copyDone, emitter, nil), &diagnostics); got != exitCopyError {
+			if got := settleExit(handleConditionEvent(!eventClosed, copyDone, emitter, nil, nil), &diagnostics); got != exitCopyError {
 				t.Fatalf("handleConditionEvent status = %d, want %d; diagnostics = %q", got, exitCopyError, diagnostics.String())
 			}
 			emitter.close()

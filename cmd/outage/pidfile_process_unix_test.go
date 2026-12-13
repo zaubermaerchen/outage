@@ -149,6 +149,16 @@ func installPidfileHooks(point string) {
 		// stdout. The report does not depend on pipe capacity or page size.
 		var once sync.Once
 		hookBeforeOutputWrite = func() { once.Do(func() { say("writing") }) }
+	case "hold-cutoff":
+		// The exit path is held after the cutoff events were written and
+		// before the PID file is removed. Every input read is reported once
+		// it returned, so a test knows fresh input was offered to the copy
+		// loop while the exit path was held.
+		hookInputRead = func() { say("read") }
+		hookCutoffEventsWritten = func() {
+			say("cutoff-events")
+			waitGate()
+		}
 	case "startup":
 		hookStartup = termSelf
 	case "pidfile-failure":
@@ -1027,6 +1037,42 @@ func TestPidfileProcessConditionAfterTerminationBeganWritesNoEvents(t *testing.T
 		t.Fatal("PID file exists after termination")
 	}
 	p.expectNoStdout()
+}
+
+// After the cutoff events were written, nothing new may be forwarded while the
+// exit path is still busy (SPEC §4-5). The exit path is held after the events
+// and the copy loop reports each read, so the fresh input is known to have been
+// read before the hold is released.
+func TestPidfileProcessCutoffForwardsNoNewInputWhileExitPathIsBusy(t *testing.T) {
+	path := pfPidfile(t)
+	p := pfStart(t, pfOpts{args: []string{"signal:USR1", "--events-fd=3", "--pidfile", path}, events: true, hook: "hold-cutoff", gate: true, report: true})
+	waitPidfile(t, p, path)
+	p.writeStdin("before\n")
+	if got := p.nextReport(); got != "read" {
+		t.Fatalf("report = %q, want read", got)
+	}
+	p.waitStdout("before\n")
+	p.kill(syscall.SIGUSR1)
+	if got := p.nextReport(); got != "cutoff-events" {
+		t.Fatalf("report = %q, want cutoff-events", got)
+	}
+	p.writeStdin("after-cutoff\n")
+	if got := p.nextReport(); got != "read" {
+		t.Fatalf("report = %q, want read of the fresh input", got)
+	}
+	p.openGate()
+	p.expectExited(0)
+	if events := p.readEvents(); !slices.Equal(events, []string{"condition-triggered", "stream-cutoff"}) {
+		t.Fatalf("events = %v", events)
+	}
+	if pathExists(path) {
+		t.Fatal("PID file exists after exit")
+	}
+	p.waitStdout("before\n")
+	<-p.outDone
+	if got := p.stdout.String(); got != "before\n" {
+		t.Fatalf("stdout = %q, want only the pre-cutoff data", got)
+	}
 }
 
 // The README example must work as written, in every POSIX shell available
