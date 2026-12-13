@@ -1,9 +1,9 @@
-# outage 仕様（v0.6.0 draft）
+# outage 仕様（v0.6.0）
 
-- 状態: **draft**。v0.6.0 の実装とレビューを経て確定する。確定までは内容が変わりうる。
+- 状態: **v0.6.0 で確定**。#74、#75、#76 の実装とレビューを経た。
 - モジュール: `github.com/zaubermaerchen/outage`（コマンド名 `outage`）
 - 最小の Go バージョン: 1.22
-- 依存: `golang.org/x/sys`。v0.6.0 で [lapid](https://github.com/zaubermaerchen/lapid)（PID ファイル）を追加する
+- 依存: `golang.org/x/sys` と [lapid](https://github.com/zaubermaerchen/lapid) v0.1.0（PID ファイル。v0.6.0 で追加）
 - 関連する仕様: [ツール群の共通インターフェース仕様](https://github.com/zaubermaerchen/docs/blob/main/pipeline-tools/interface-spec.md)（以下「共通仕様」）
 
 この文書は、README とコードに分かれていた outage の公開契約（v0.5.x）をまとめ、v0.6.0 で共通仕様に揃えるための変更を加えたものである。v0.5.x から変わる箇所には **【v0.6.0】** と付ける。変更の一覧と決定事項は §11 にまとめる。
