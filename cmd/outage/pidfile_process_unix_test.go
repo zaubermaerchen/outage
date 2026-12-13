@@ -153,7 +153,10 @@ func installPidfileHooks(point string) {
 		// The exit path is held after the cutoff events were written and
 		// before the PID file is removed. Every input read is reported once
 		// it returned, so a test knows fresh input was offered to the copy
-		// loop while the exit path was held.
+		// loop while the exit path was held. Each read is also announced
+		// after the stop check, before it starts, so a test can cut off only
+		// once the copy loop is committed to its next read.
+		hookBeforeInputRead = func() { say("read-enter") }
 		hookInputRead = func() { say("read") }
 		hookCutoffEventsWritten = func() {
 			say("cutoff-events")
@@ -1047,11 +1050,20 @@ func TestPidfileProcessCutoffForwardsNoNewInputWhileExitPathIsBusy(t *testing.T)
 	path := pfPidfile(t)
 	p := pfStart(t, pfOpts{args: []string{"signal:USR1", "--events-fd=3", "--pidfile", path}, events: true, hook: "hold-cutoff", gate: true, report: true})
 	waitPidfile(t, p, path)
+	if got := p.nextReport(); got != "read-enter" {
+		t.Fatalf("report = %q, want read-enter", got)
+	}
 	p.writeStdin("before\n")
 	if got := p.nextReport(); got != "read" {
 		t.Fatalf("report = %q, want read", got)
 	}
 	p.waitStdout("before\n")
+	// Wait until the second read is announced: the copy loop is then past
+	// its stop check and about to read, so the cutoff below takes effect only
+	// through the check after that read returns.
+	if got := p.nextReport(); got != "read-enter" {
+		t.Fatalf("report = %q, want read-enter of the second read", got)
+	}
 	p.kill(syscall.SIGUSR1)
 	if got := p.nextReport(); got != "cutoff-events" {
 		t.Fatalf("report = %q, want cutoff-events", got)

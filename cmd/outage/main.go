@@ -554,6 +554,11 @@ func (s *streamState) stopped() bool { return s != nil && s.flag.Load() }
 // after every read of stdin returned, before the stop state is checked.
 var hookInputRead func()
 
+// hookBeforeInputRead is a test-only injection point (nil in production). It runs
+// after the stop state was checked and immediately before each read of stdin,
+// so a test can tell that a Read is about to be pending.
+var hookBeforeInputRead func()
+
 // hookCutoffEventsWritten is a test-only injection point (nil in production).
 // It runs after the cutoff events of a condition that holds while the stream is
 // forwarded were written, before the exit path removes the PID file.
@@ -574,6 +579,9 @@ func forwardStream(dst io.Writer, src io.Reader, stopped func() bool) error {
 	for {
 		if stopped() {
 			return nil
+		}
+		if hookBeforeInputRead != nil {
+			hookBeforeInputRead()
 		}
 		n, readErr := src.Read(buf)
 		if hookInputRead != nil {
