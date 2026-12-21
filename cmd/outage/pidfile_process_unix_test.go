@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -264,16 +265,16 @@ func (b *pfBuffer) String() string {
 }
 
 type pfOpts struct {
-	args      []string
-	hook      string
-	gate      bool
-	report    bool
-	ready     bool
-	ignoreHUP bool
-	events    bool     // pass a pipe as the first extra file for --events-fd
-	stdin     *os.File // replaces the stdin pipe
-	stdout    *os.File // replaces the stdout pipe
-	stderr    *os.File // replaces the stderr buffer
+	args         []string
+	hook         string
+	gate         bool
+	report       bool
+	ready        bool
+	ignoreSignal syscall.Signal
+	events       bool     // pass a pipe as the first extra file for --events-fd
+	stdin        *os.File // replaces the stdin pipe
+	stdout       *os.File // replaces the stdout pipe
+	stderr       *os.File // replaces the stderr buffer
 }
 
 type pfProc struct {
@@ -333,9 +334,10 @@ func pfStart(t *testing.T, o pfOpts) *pfProc {
 		extra = append(extra, w)
 	}
 
-	if o.ignoreHUP {
+	if o.ignoreSignal != 0 {
 		// An ignored disposition is inherited across exec.
-		p.cmd = exec.Command("sh", "-c", `trap '' HUP; exec "$0" "$@"`, os.Args[0], "-test.run=^TestPidfileHelperProcess$")
+		name := strings.TrimPrefix(unix.SignalName(o.ignoreSignal), "SIG")
+		p.cmd = exec.Command("sh", "-c", `trap '' "$1" || exit 70; shift; exec "$0" "$@"`, os.Args[0], name, "-test.run=^TestPidfileHelperProcess$")
 	} else {
 		p.cmd = exec.Command(os.Args[0], "-test.run=^TestPidfileHelperProcess$")
 	}
@@ -818,6 +820,13 @@ func TestPidfileProcessExistingFileExitsTwoWhateverStderrIs(t *testing.T) {
 	}
 }
 
+func pfRequireTerminationSignal(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	if (sig == syscall.SIGHUP || sig == syscall.SIGINT) && signal.Ignored(sig) {
+		t.Skipf("%s was inherited as ignored and outage keeps it ignored under C4.1", unix.SignalName(sig))
+	}
+}
+
 func TestPidfileProcessTerminationSignals(t *testing.T) {
 	for _, sig := range []struct {
 		sig  syscall.Signal
@@ -828,6 +837,7 @@ func TestPidfileProcessTerminationSignals(t *testing.T) {
 		{syscall.SIGHUP, "HUP"},
 	} {
 		t.Run(sig.name+"/stdout write blocked", func(t *testing.T) {
+			pfRequireTerminationSignal(t, sig.sig)
 			// stdout is a full pipe nobody reads, so outage is about to write
 			// (and then stuck writing) the data it read. The termination must
 			// not wait for that I/O. The hook reports right before the write,
@@ -853,6 +863,7 @@ func TestPidfileProcessTerminationSignals(t *testing.T) {
 			}
 		})
 		t.Run(sig.name+"/idle", func(t *testing.T) {
+			pfRequireTerminationSignal(t, sig.sig)
 			path := pfPidfile(t)
 			p := pfStart(t, pfOpts{args: []string{"signal:USR1", "--pidfile", path}})
 			waitPidfile(t, p, path)
@@ -868,17 +879,26 @@ func TestPidfileProcessTerminationSignals(t *testing.T) {
 }
 
 func TestPidfileProcessIgnoredSIGHUPStaysIgnored(t *testing.T) {
+	pfCheckIgnoredSignal(t, syscall.SIGHUP)
+}
+
+func TestPidfileProcessIgnoredSIGINTStaysIgnored(t *testing.T) {
+	pfCheckIgnoredSignal(t, syscall.SIGINT)
+}
+
+func pfCheckIgnoredSignal(t *testing.T, sig syscall.Signal) {
+	t.Helper()
 	path := pfPidfile(t)
-	p := pfStart(t, pfOpts{args: []string{"signal:USR1", "--pidfile", path}, ignoreHUP: true})
+	p := pfStart(t, pfOpts{args: []string{"signal:USR1", "--pidfile", path}, ignoreSignal: sig})
 	waitPidfile(t, p, path)
 
-	// C4.1: a signal ignored at startup stays ignored, so SIGHUP must not end
+	// C4.1: a signal ignored at startup stays ignored, so it must not end
 	// the process; the data echoed afterwards proves it is alive.
-	p.kill(syscall.SIGHUP)
+	p.kill(sig)
 	p.writeStdin("alive")
 	p.waitStdout("alive")
 	if !p.running() {
-		t.Fatal("process exited after an ignored SIGHUP")
+		t.Fatalf("process exited after an ignored %s", unix.SignalName(sig))
 	}
 	p.kill(syscall.SIGTERM)
 	p.expectSignaled(syscall.SIGTERM)
@@ -893,6 +913,7 @@ func TestProcessWithoutPidfileDoesNotCatchTerminationSignals(t *testing.T) {
 	// is subscribed (TestTerminationSignalsAreSubscribedOnlyWithPidfile).
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			pfRequireTerminationSignal(t, sig)
 			p := pfStart(t, pfOpts{args: []string{"signal:USR1"}, ready: true})
 			until := time.Now().Add(pfDeadline)
 			for !strings.Contains(p.stderr.String(), "OUTAGE_READY") {
