@@ -823,7 +823,7 @@ func TestPidfileProcessExistingFileExitsTwoWhateverStderrIs(t *testing.T) {
 func pfRequireTerminationSignal(t *testing.T, sig syscall.Signal) {
 	t.Helper()
 	if (sig == syscall.SIGHUP || sig == syscall.SIGINT) && signal.Ignored(sig) {
-		t.Skipf("%s was inherited as ignored and outage keeps it ignored under C4.1", unix.SignalName(sig))
+		t.Skipf("%s was inherited as ignored and outage keeps it ignored", unix.SignalName(sig))
 	}
 }
 
