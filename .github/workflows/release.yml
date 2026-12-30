@@ -168,8 +168,11 @@ jobs:
       homebrew-eligible: ${{ steps.homebrew-eligibility.outputs.homebrew-eligible }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       GH_REPO: ${{ github.repository }}
+      VERSION: ${{ github.ref_name }}
     steps:
       - name: Download release archives
         uses: actions/download-artifact@v8.0.1
@@ -183,20 +186,67 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          mapfile -t archives < <(find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -printf '%f\n' | LC_ALL=C sort)
-          test "${#archives[@]}" -eq 7
+          archives=(
+            "outage-${VERSION}-darwin-amd64.tar.gz"
+            "outage-${VERSION}-darwin-arm64.tar.gz"
+            "outage-${VERSION}-linux-amd64.tar.gz"
+            "outage-${VERSION}-linux-arm64.tar.gz"
+            "outage-${VERSION}-linux-armv6.tar.gz"
+            "outage-${VERSION}-windows-amd64.zip"
+            "outage-${VERSION}-windows-arm64.zip"
+          )
+          shopt -s nullglob
+          downloaded=( *.tar.gz *.zip )
+          if [[ "${#downloaded[@]}" -ne "${#archives[@]}" ]]; then
+            printf 'expected %s release archives, found %s\n' "${#archives[@]}" "${#downloaded[@]}" >&2
+            exit 1
+          fi
+          for archive in "${archives[@]}"; do
+            if [[ ! -f "$archive" || ! -s "$archive" ]]; then
+              printf 'missing or empty release archive: %s\n' "$archive" >&2
+              exit 1
+            fi
+          done
           sha256sum "${archives[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
+
+      - name: Check tag and release availability
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The commits API resolves both annotated and lightweight tags.
+          tag_commit=$(gh api "repos/${GH_REPO}/commits/refs/tags/${VERSION}" --jq .sha)
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            printf 'tag %s no longer points to commit %s\n' "$VERSION" "$GITHUB_SHA" >&2
+            exit 1
+          fi
+
+          # Listing includes drafts and makes API errors fail the job.
+          release_tags=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$VERSION" <<< "$release_tags"; then
+            printf 'release already exists for tag %s\n' "$VERSION" >&2
+            exit 1
+          fi
+
+      - name: Attest build provenance for all seven archives
+        uses: actions/attest@v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
 
       - name: Create GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           cd dist
-          mapfile -t archives < <(find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -printf '%f\n' | LC_ALL=C sort)
+          # Publish the same subjects passed to the attestation action.
+          archives=()
+          while read -r _ archive; do
+            archives+=("$archive")
+          done < SHA256SUMS
           test "${#archives[@]}" -eq 7
           gh release create "$VERSION" \
             --verify-tag \

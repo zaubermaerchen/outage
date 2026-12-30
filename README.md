@@ -383,7 +383,23 @@ brew install zaubermaerchen/tap/outage
 ```
 
 Alternatively, download the archive for your platform from
-[GitHub Releases](https://github.com/zaubermaerchen/outage/releases), extract the
+[GitHub Releases](https://github.com/zaubermaerchen/outage/releases).
+Before extracting a release built with provenance enabled, verify the downloaded
+archive with the GitHub CLI. Releases through `v0.6.0` have no build attestations.
+
+Set `tag` to the release tag and adjust the filename for your platform.
+For example, on Linux amd64, run
+
+```sh
+archive="outage-${tag}-linux-amd64.tar.gz"
+gh attestation verify "$archive" \
+  --repo zaubermaerchen/outage \
+  --source-ref "refs/tags/$tag" \
+  --signer-workflow zaubermaerchen/outage/.github/workflows/release.yml
+```
+
+If you know the expected commit, add `--source-digest "$commit"` with
+`commit` set to the full commit SHA. After verification, extract the
 `.tar.gz` or `.zip` file, and place the `outage` binary in a directory on your
 `PATH`.
 
