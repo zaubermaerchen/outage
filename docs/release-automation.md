@@ -1,4 +1,41 @@
-# Homebrew release automation
+# Release automation
+
+## Immutable releases
+
+GitHub locks the tag and assets when a release is published. Releases through
+`v0.6.0` predate this setting and remain unchanged. The [release workflow](../.github/workflows/release.yml)
+passes seven archives and `SHA256SUMS` to one `gh release create --verify-tag
+--generate-notes` command. GitHub CLI creates a draft, uploads the files,
+then publishes it. Leave the draft alone while the workflow is running.
+
+### Recover from a failed run
+
+1. Wait for the run to finish. Check the exact tag in GitHub Releases.
+   Publication can succeed even if the run fails.
+2. If the release is unpublished, discard only an incomplete draft belonging
+   to that run, keeping the original tag. Resolve the failure and rerun all
+   jobs of the original tag push to rebuild any expired one-day artifacts.
+   If a source or workflow fix is needed, tag a new version with that fix.
+3. If already published, retry only the affected downstream jobs as described
+   [below](#first-release-verification). To correct a published file, push a
+   new version tag and mention the affected version in the release notes.
+
+### Verify publication
+
+From an outage checkout, set `tag` to the published version and run
+
+```sh
+gh api "repos/{owner}/{repo}/releases/tags/$tag" \
+  --jq '{immutable, assets: [.assets[].name]}'
+gh release verify "$tag"
+```
+
+Confirm that `immutable` is true and the release attestation verifies.
+Expect `SHA256SUMS`, five tarballs (Linux amd64, arm64 and armv6, macOS
+amd64 and arm64) and two Windows ZIP files (amd64 and arm64). For a stable
+tag, also check the Homebrew update PR.
+
+## Homebrew release automation
 
 The existing `v*` release workflow tests outage, builds seven archives, writes
 `SHA256SUMS`, and publishes a GitHub release. After publication succeeds for a
@@ -14,7 +51,7 @@ and macOS. It updates only the version and four URL/checksum pairs in
 `Formula/outage.rb`. It then opens a Formula-only PR in `homebrew-tap`; a
 maintainer reviews and merges it. The workflow does not merge the PR.
 
-## Configuration
+### Configuration
 
 Install a GitHub App on **homebrew-tap only**, with repository permissions
 **Contents: Read and write** and **Pull requests: Read and write**, plus GitHub's
@@ -30,7 +67,7 @@ tap commit. Update them together when adopting a newer tap workflow revision.
 Keep workflow editing and Actions secret access restricted to trusted
 maintainers.
 
-## First-release verification
+### First-release verification
 
 After the remaining outage Issues are addressed, publish a **new** stable
 release from a workflow definition containing this caller. Rerunning a release
